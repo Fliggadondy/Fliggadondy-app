@@ -1,30 +1,40 @@
 {
-  "name": "rudolph-roadgod-monolith",
-  "version": "1.0.0",
-  "module": "index.ts",
+  "name": "rudolph-roadgod",
+  "version": "2.0.0",
+  "description": "Sovereign fleet management monolith: signed audit logs, driver fatigue detection, OBD-II telemetry, authenticated P2P mesh, and a universal IoT bridge.",
+  "license": "AGPL-3.0-or-later",
   "type": "module",
+  "module": "src/index.ts",
+  "engines": {
+    "bun": ">=1.0.0"
+  },
   "scripts": {
     "start": "bun run src/index.ts",
     "dev": "bun run --watch src/index.ts",
     "demo": "bash demo.sh",
+    "typecheck": "bunx tsc --noEmit",
     "lint": "bunx tsc --noEmit",
+    "test": "bun test",
+    "test:watch": "bun test --watch",
+    "format": "bunx prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "format:check": "bunx prettier --check \"src/**/*.ts\" \"tests/**/*.ts\"",
     "build": "bun build src/index.ts --outdir ./dist --target bun"
   },
   "dependencies": {
     "@tensorflow/tfjs-node": "^4.17.0",
     "axios": "^1.6.7",
     "bonjour-service": "^1.2.1",
-    "bun-types": "latest",
-    "canvas": "^2.11.2",
-    "ethers": "^6.11.1",
     "https-proxy-agent": "^7.0.2",
     "mqtt": "^5.3.5",
     "onoff": "^6.0.3",
     "serialport": "^12.0.0",
+    "@serialport/parser-readline": "^12.0.0",
     "ws": "^8.16.0"
   },
   "devDependencies": {
     "@types/ws": "^8.5.10",
+    "bun-types": "latest",
+    "prettier": "^3.2.5",
     "typescript": "^5.3.3"
   }
 }

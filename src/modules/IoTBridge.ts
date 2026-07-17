@@ -2,12 +2,14 @@ import axios from "axios";
 import { WebSocket } from "ws";
 import { CONFIG } from "../config";
 import type { RUDOLPH_VFS } from "./VFS";
+import { log } from "./Logger";
+import { isSafeUrl } from "./Netguard";
 
-// ──────────────────────────────────────────────────────────────
+// --
 // Universal IoT Bridge
 // Supports: MQTT, HTTP REST, WebSocket, Serial, and raw TCP
 // Any IoT device can be connected through protocol adapters
-// ──────────────────────────────────────────────────────────────
+// --
 
 export type IoTProtocol = "mqtt" | "http" | "ws" | "serial" | "tcp" | "coap";
 
@@ -53,10 +55,10 @@ export class IoTBridge {
     this.handlers.forEach((fn) => fn(msg));
   }
 
-  // ── Register & connect a device ──────────────────────────────
+  // -- Register & connect a device --
   async addDevice(config: IoTDeviceConfig): Promise<boolean> {
     if (this.devices.has(config.id)) {
-      console.warn(`[IOT] Device ${config.id} already registered.`);
+      log.warn("iot", `[IOT] Device ${config.id} already registered.`);
       return false;
     }
 
@@ -81,21 +83,21 @@ export class IoTBridge {
           this.connectCoAP(config);
           break;
         default:
-          console.error(`[IOT] Unknown protocol: ${config.protocol}`);
+          log.error("iot", `[IOT] Unknown protocol: ${config.protocol}`);
           return false;
       }
 
-      console.log(
+      log.info("iot", 
         `[IOT] Device registered: ${config.name} (${config.protocol}://${config.address})`
       );
       return true;
     } catch (e) {
-      console.error(`[IOT] Failed to connect ${config.name}:`, e);
+      log.error("iot", `[IOT] Failed to connect ${config.name}:`, e);
       return false;
     }
   }
 
-  // ── MQTT Adapter ─────────────────────────────────────────────
+  // -- MQTT Adapter --
   private async connectMQTT(config: IoTDeviceConfig) {
     try {
       const mqtt = await import("mqtt");
@@ -104,7 +106,7 @@ export class IoTBridge {
       client.on("connect", () => {
         const topic = config.topic || `rudolph/${config.id}/#`;
         client.subscribe(topic);
-        console.log(`[IOT-MQTT] Subscribed to ${topic}`);
+        log.info("iot", `[IOT-MQTT] Subscribed to ${topic}`);
       });
 
       client.on("message", (_topic: string, message: Buffer) => {
@@ -124,13 +126,18 @@ export class IoTBridge {
 
       this.devices.set(config.id, { config, client, active: true });
     } catch {
-      console.warn("[IOT-MQTT] mqtt module unavailable.");
+      log.warn("iot", "[IOT-MQTT] mqtt module unavailable.");
     }
   }
 
-  // ── HTTP REST Adapter (polling) ──────────────────────────────
+  // -- HTTP REST Adapter (polling) --
   private connectHTTP(config: IoTDeviceConfig) {
-    const interval = config.pollInterval || 5000;
+    const guard = isSafeUrl(config.address);
+    if (!guard.ok) {
+      log.warn("iot", `HTTP device ${config.id} blocked: ${guard.reason}`);
+      return;
+    }
+    const interval = Math.max(1000, config.pollInterval || 5000);
     const headers: Record<string, string> = {};
     if (config.authToken) headers["Authorization"] = `Bearer ${config.authToken}`;
 
@@ -155,12 +162,12 @@ export class IoTBridge {
     this.devices.set(config.id, { config, client: null, active: true });
   }
 
-  // ── WebSocket Adapter ────────────────────────────────────────
+  // -- WebSocket Adapter --
   private connectWebSocket(config: IoTDeviceConfig) {
     const ws = new WebSocket(config.address);
 
     ws.on("open", () => {
-      console.log(`[IOT-WS] Connected to ${config.address}`);
+      log.info("iot", `[IOT-WS] Connected to ${config.address}`);
       if (config.topic) {
         ws.send(JSON.stringify({ subscribe: config.topic }));
       }
@@ -195,7 +202,7 @@ export class IoTBridge {
     this.devices.set(config.id, { config, client: ws, active: true });
   }
 
-  // ── Serial Adapter ──────────────────────────────────────────
+  // -- Serial Adapter --
   private async connectSerial(config: IoTDeviceConfig) {
     try {
       const { SerialPort } = await import("serialport");
@@ -224,11 +231,11 @@ export class IoTBridge {
 
       this.devices.set(config.id, { config, client: port, active: true });
     } catch {
-      console.warn(`[IOT-SERIAL] Cannot open ${config.address}`);
+      log.warn("iot", `[IOT-SERIAL] Cannot open ${config.address}`);
     }
   }
 
-  // ── Raw TCP Adapter ──────────────────────────────────────────
+  // -- Raw TCP Adapter --
   private connectTCP(config: IoTDeviceConfig) {
     try {
       const net = require("net");
@@ -256,21 +263,21 @@ export class IoTBridge {
       socket.on("error", () => {});
       this.devices.set(config.id, { config, client: socket, active: true });
     } catch {
-      console.warn(`[IOT-TCP] Cannot connect to ${config.address}`);
+      log.warn("iot", `[IOT-TCP] Cannot connect to ${config.address}`);
     }
   }
 
-  // ── CoAP Adapter (stub — needs coap library) ────────────────
+  // -- CoAP Adapter (stub -- needs coap library) --
   private connectCoAP(config: IoTDeviceConfig) {
-    // CoAP observe pattern — poll via HTTP proxy if native CoAP unavailable
-    console.log(
+    // CoAP observe pattern -- poll via HTTP proxy if native CoAP unavailable
+    log.info("iot", 
       `[IOT-COAP] CoAP device registered: ${config.id} (falling back to HTTP polling)`
     );
     const httpConfig = { ...config, protocol: "http" as IoTProtocol };
     this.connectHTTP(httpConfig);
   }
 
-  // ── Send to device ──────────────────────────────────────────
+  // -- Send to device --
   async send(deviceId: string, payload: unknown): Promise<boolean> {
     const dev = this.devices.get(deviceId);
     if (!dev || !dev.active) return false;
@@ -290,11 +297,17 @@ export class IoTBridge {
             JSON.stringify(payload)
           );
           break;
-        case "http":
+        case "http": {
+          const g = isSafeUrl(dev.config.address);
+          if (!g.ok) {
+            log.warn("iot", `HTTP send blocked: ${g.reason}`);
+            return false;
+          }
           await axios.post(dev.config.address, payload, {
             timeout: CONFIG.IOT_HTTP_TIMEOUT,
           });
           break;
+        }
         case "ws":
           if (dev.client?.readyState === WebSocket.OPEN) {
             dev.client.send(JSON.stringify(payload));
@@ -317,7 +330,7 @@ export class IoTBridge {
     }
   }
 
-  // ── Management ──────────────────────────────────────────────
+  // -- Management --
   removeDevice(deviceId: string) {
     const timer = this.pollTimers.get(deviceId);
     if (timer) {
@@ -335,7 +348,7 @@ export class IoTBridge {
     }
 
     this.devices.delete(deviceId);
-    console.log(`[IOT] Device removed: ${deviceId}`);
+    log.info("iot", `[IOT] Device removed: ${deviceId}`);
   }
 
   listDevices(): Array<{ id: string; name: string; protocol: IoTProtocol; active: boolean }> {

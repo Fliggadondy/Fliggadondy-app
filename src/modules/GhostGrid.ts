@@ -1,16 +1,26 @@
 import axios from "axios";
 import { HttpsProxyAgent } from "https-proxy-agent";
 import { CONFIG } from "../config";
+import { isSafeUrl } from "./Netguard";
+import { log } from "./Logger";
 
 export interface Threat {
   url: string;
   ts: number;
-  type?: string;
+  type: string;
+  status?: number;
   metadata?: Record<string, unknown>;
 }
 
 type ThreatHandler = (threat: Threat) => void;
 
+const MAX_THREATS = 1000;
+
+/**
+ * GhostGrid -- optional proxied reachability scanner.
+ * Detection is based on real HTTP signals (non-2xx status, timeouts),
+ * not randomness. Requires a configured proxy list; otherwise scan is a no-op.
+ */
 export class GhostGrid {
   public threats: Threat[] = [];
   private handlers: ThreatHandler[] = [];
@@ -19,29 +29,61 @@ export class GhostGrid {
     this.handlers.push(fn);
   }
 
-  async scan(url: string) {
+  async scan(url: string): Promise<Threat | null> {
+    const guard = isSafeUrl(url);
+    if (!guard.ok) {
+      log.warn("ghostgrid", `scan blocked: ${guard.reason} (${url})`);
+      return null;
+    }
+
+    const agent =
+      CONFIG.PROXY_LIST.length > 0
+        ? new HttpsProxyAgent(
+            CONFIG.PROXY_LIST[Math.floor(Math.random() * CONFIG.PROXY_LIST.length)]
+          )
+        : undefined;
+
     try {
-      const proxy = CONFIG.PROXY_LIST[Math.floor(Math.random() * CONFIG.PROXY_LIST.length)];
-      await axios.get(url, {
-        httpsAgent: new HttpsProxyAgent(proxy),
+      const res = await axios.get(url, {
+        httpsAgent: agent,
         timeout: 3000,
+        validateStatus: () => true,
+        maxRedirects: 2,
       });
-      if (Math.random() > 0.98) {
-        const threat: Threat = { url, ts: Date.now(), type: "INFRA_ANOMALY" };
-        this.threats.push(threat);
-        this.handlers.forEach((fn) => fn(threat));
+      if (res.status >= 400) {
+        return this.record({ url, ts: Date.now(), type: "INFRA_ERROR", status: res.status });
       }
-    } catch {
-      // Silent failure — stealth scanning
+      return null;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "unknown";
+      return this.record({
+        url,
+        ts: Date.now(),
+        type: "INFRA_UNREACHABLE",
+        metadata: { error: msg },
+      });
     }
   }
 
-  addThreat(threat: Threat) {
+  private record(threat: Threat): Threat {
     this.threats.push(threat);
-    this.handlers.forEach((fn) => fn(threat));
+    if (this.threats.length > MAX_THREATS) this.threats.shift();
+    for (const fn of this.handlers) {
+      try {
+        fn(threat);
+      } catch (err) {
+        log.error("ghostgrid", "threat handler failed", err);
+      }
+    }
+    return threat;
+  }
+
+  addThreat(threat: Threat) {
+    this.record(threat);
   }
 
   getRecent(count = 10): Threat[] {
-    return this.threats.slice(-count);
+    const n = Math.min(Math.max(1, Math.trunc(count) || 10), MAX_THREATS);
+    return this.threats.slice(-n);
   }
 }

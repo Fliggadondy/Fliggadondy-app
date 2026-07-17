@@ -1,0 +1,10 @@
+node_modules
+dist
+vfs
+*.identity
+*.identity.pub
+rudolph.trusted
+.env
+.git
+.github
+tests

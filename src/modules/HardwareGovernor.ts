@@ -1,6 +1,7 @@
 import { CONFIG } from "../config";
+import { log } from "./Logger";
 
-// Soft GPIO wrapper: works on real hardware (onoff) or gracefully degrades
+// Soft GPIO wrapper: works on real hardware (onoff) or gracefully degrades.
 interface GpioPin {
   writeSync(val: number): void;
   readSync(): number;
@@ -9,7 +10,6 @@ interface GpioPin {
 
 function createPin(pin: number, direction: "in" | "out"): GpioPin | null {
   try {
-    // Dynamic import to avoid crash on non-GPIO platforms
     const { Gpio } = require("onoff");
     return new Gpio(pin, direction);
   } catch {
@@ -22,6 +22,7 @@ export class HardwareGovernor {
   private wdt: GpioPin | null = null;
   private ir: GpioPin | null = null;
   private hb: ReturnType<typeof setInterval> | null = null;
+  private alarmTimer: ReturnType<typeof setInterval> | null = null;
   public available = false;
 
   constructor() {
@@ -35,12 +36,12 @@ export class HardwareGovernor {
           () => this.wdt?.writeSync(this.wdt.readSync() ^ 1),
           1000
         );
-        console.log("[HW] GPIO initialized.");
+        log.info("hw", "GPIO initialized.");
       } else {
-        console.warn("[HW] No GPIO available — running in soft mode.");
+        log.warn("hw", "No GPIO available - running in soft mode.");
       }
     } catch {
-      console.warn("[HW] GPIO init failed — running in soft mode.");
+      log.warn("hw", "GPIO init failed - running in soft mode.");
     }
   }
 
@@ -53,23 +54,30 @@ export class HardwareGovernor {
 
   alert() {
     if (this.siren) {
+      if (this.alarmTimer) return; // already alarming
       let p = 0;
-      const i = setInterval(() => {
+      this.alarmTimer = setInterval(() => {
         this.siren?.writeSync(this.siren.readSync() ^ 1);
         if (++p >= 20) {
-          clearInterval(i);
+          if (this.alarmTimer) clearInterval(this.alarmTimer);
+          this.alarmTimer = null;
           this.siren?.writeSync(0);
         }
       }, 200);
     } else {
-      console.log("[HW-SOFT] 🚨 ALERT TRIGGERED (no physical siren)");
+      log.warn("hw", "ALERT TRIGGERED (soft mode, no physical siren).");
     }
   }
 
   kill() {
     if (this.hb) clearInterval(this.hb);
-    this.siren?.unexport();
-    this.wdt?.unexport();
-    this.ir?.unexport();
+    if (this.alarmTimer) clearInterval(this.alarmTimer);
+    try {
+      this.siren?.unexport();
+      this.wdt?.unexport();
+      this.ir?.unexport();
+    } catch {
+      /* pins already released */
+    }
   }
 }
